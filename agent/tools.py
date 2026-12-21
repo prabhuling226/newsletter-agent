@@ -1,8 +1,9 @@
-"""Reusable tools — search, HTML builder, JSON extraction helper."""
+"""Reusable tools — topic-agnostic search with shortening fallback, HTML builder, JSON parser."""
 import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+from urllib.parse import urlparse
 
 import markdown as md
 
@@ -49,30 +50,61 @@ def _do_search(query: str, max_results: int) -> list[dict]:
     return [r for r in results if r["url"] and r["snippet"]]
 
 
-def search_news(query: str, max_results: int | None = None, timeout: int = 25) -> list[dict]:
-    """Search with cache + hard timeout so the agent never hangs."""
+def _shorten_query(query: str) -> list[str]:
+    """Generate progressively simpler fallback queries."""
+    words = re.findall(r"[A-Za-z0-9]+", query)
+    if len(words) <= 2:
+        return []
+    variants = []
+    if len(words) > 4:
+        variants.append(" ".join(words[:4]) + " news")
+    if len(words) > 3:
+        variants.append(" ".join(words[:3]) + " news")
+    if len(words) > 2:
+        variants.append(" ".join(words[:2]) + " news")
+    return variants
+
+
+def search_news(query: str, max_results: int | None = None, timeout: int = 20) -> list[dict]:
+    """Search with cache, timeout, and automatic query shortening if 0 results."""
     max_results = max_results or MAX_SEARCH_RESULTS
-    cache_key = f"{query.strip().lower()}::{max_results}"
+    query = (query or "").strip()
+    if not query:
+        return []
+
+    cache_key = f"{query.lower()}::{max_results}"
     if cache_key in _SEARCH_CACHE:
         print(f"[search_news] cache hit: '{query}'", flush=True)
         return _SEARCH_CACHE[cache_key]
 
     print(f"[search_news] searching: {query}", flush=True)
+    results: list[dict] = []
+
     with ThreadPoolExecutor(max_workers=1) as ex:
         fut = ex.submit(_do_search, query, max_results)
         try:
-            res = fut.result(timeout=timeout)
-            print(f"[search_news] found {len(res)} results for '{query}'", flush=True)
+            results = fut.result(timeout=timeout)
         except FuturesTimeout:
             print(f"[search_news] timed out after {timeout}s for '{query}'", flush=True)
-            res = []
         except Exception as e:
             print(f"[search_news] error: {e}", flush=True)
-            res = []
 
-    _SEARCH_CACHE[cache_key] = res
-    time.sleep(0.8)
-    return res
+    if not results:
+        for alt in _shorten_query(query):
+            print(f"[search_news] retrying shorter query: '{alt}'", flush=True)
+            with ThreadPoolExecutor(max_workers=1) as ex:
+                fut = ex.submit(_do_search, alt, max_results)
+                try:
+                    results = fut.result(timeout=timeout)
+                except Exception:
+                    results = []
+            if results:
+                break
+
+    print(f"[search_news] found {len(results)} results for '{query}'", flush=True)
+    _SEARCH_CACHE[cache_key] = results
+    time.sleep(0.4)
+    return results
 
 
 _HTML_TEMPLATE = """<!DOCTYPE html>
@@ -100,7 +132,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <body>
 {body_html}
 <div class="footer">
-  <p>You're receiving this because you subscribed to our AI Agent Weekly newsletter.</p>
+  <p>You're receiving this because you subscribed to our weekly newsletter.</p>
 </div>
 </body>
 </html>"""
@@ -112,7 +144,6 @@ def build_html(subject: str, markdown_body: str) -> str:
 
 
 def extract_json(text: str) -> dict | list | None:
-    """Best-effort JSON parser from a noisy LLM response."""
     if not text:
         return None
 
@@ -134,3 +165,10 @@ def extract_json(text: str) -> dict | list | None:
                 pass
 
     return None
+
+
+def url_domain(url: str) -> str:
+    try:
+        return urlparse(url).netloc.lower().replace("www.", "")
+    except Exception:
+        return ""

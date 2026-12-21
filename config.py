@@ -1,4 +1,4 @@
-"""Central config — one Gemini attempt, then local Qwen 2.5 fallback."""
+"""Central config — Gemini once + local Qwen fallback, auto model detection, locks."""
 # --- Windows Smart App Control uuid_utils workaround ---
 import sys
 import types
@@ -17,9 +17,11 @@ if "uuid_utils" not in sys.modules:
     sys.modules["uuid_utils.compat"] = _compat
 # --- End workaround ---
 
+import json
 import os
 import threading
 import time
+import urllib.request
 import warnings
 from functools import lru_cache
 
@@ -36,21 +38,31 @@ MODEL_NAME = os.getenv("MODEL_NAME", "gemini-3.8-flash").strip()
 
 # --- Fallback: Qwen via Ollama ---
 QWEN_USE_OLLAMA = os.getenv("QWEN_USE_OLLAMA", "true").lower() == "true"
-QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen2.5:3b").strip()
+QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen2.5:7b").strip()
+QWEN_FAST_MODEL = os.getenv("QWEN_FAST_MODEL", "").strip()
 QWEN_BASE_URL = os.getenv("QWEN_BASE_URL", "http://localhost:11434").strip()
 QWEN_API_KEY = os.getenv("QWEN_API_KEY", "ollama").strip()
+QWEN_NUM_PREDICT = int(os.getenv("QWEN_NUM_PREDICT", "320"))
+QWEN_NUM_CTX = int(os.getenv("QWEN_NUM_CTX", "4096"))
+QWEN_KEEP_ALIVE = os.getenv("QWEN_KEEP_ALIVE", "10m")
 
 # --- Agent behavior ---
 MAX_SEARCH_RESULTS = int(os.getenv("MAX_SEARCH_RESULTS", "5"))
 MAX_ARTICLES_IN_NEWSLETTER = int(os.getenv("MAX_ARTICLES_IN_NEWSLETTER", "5"))
-MIN_QUALITY_SCORE = int(os.getenv("MIN_QUALITY_SCORE", "7"))
+MIN_QUALITY_SCORE = int(os.getenv("MIN_QUALITY_SCORE", "6"))
 MAX_REVISIONS = int(os.getenv("MAX_REVISIONS", "1"))
 OUTPUTS_DIR = os.getenv("OUTPUTS_DIR", "outputs")
 
-# Serialize calls and enforce a minimum gap
+# --- Concurrency locks ---
+AGENT_RUN_LOCK = threading.Lock()
+OLLAMA_LOCK = threading.Lock()
+
 _LLM_LOCK = threading.Lock()
 _LAST_CALL_TS = 0.0
-LLM_MIN_INTERVAL_SECONDS = float(os.getenv("LLM_MIN_INTERVAL_SECONDS", "0.5"))
+LLM_MIN_INTERVAL_SECONDS = float(os.getenv("LLM_MIN_INTERVAL_SECONDS", "0.3"))
+
+CURRENT_YEAR = time.strftime("%Y")
+CURRENT_DATE = time.strftime("%Y-%m-%d")
 
 
 def pace_llm_call() -> None:
@@ -62,13 +74,57 @@ def pace_llm_call() -> None:
         _LAST_CALL_TS = time.time()
 
 
+@lru_cache(maxsize=1)
+def resolve_ollama_models() -> tuple[str, str]:
+    """Return (main_model, fast_model) installed in Ollama."""
+    if not QWEN_USE_OLLAMA:
+        return QWEN_MODEL, QWEN_FAST_MODEL or QWEN_MODEL
+
+    try:
+        url = QWEN_BASE_URL.rstrip("/") + "/api/tags"
+        with urllib.request.urlopen(url, timeout=2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+
+        names = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+
+        main = QWEN_MODEL
+        if main not in names:
+            for preferred in ("qwen2.5:7b", "qwen2.5:3b", "qwen3:8b", "qwen3:4b"):
+                if preferred in names:
+                    main = preferred
+                    break
+            else:
+                qw = [n for n in names if "qwen" in n.lower()]
+                if qw:
+                    main = qw[0]
+
+        fast_candidates = []
+        if QWEN_FAST_MODEL:
+            fast_candidates.append(QWEN_FAST_MODEL)
+        fast_candidates += ["qwen2.5:3b", "qwen3:4b", "qwen2.5:1.5b"]
+
+        fast = main
+        for c in fast_candidates:
+            if c and c in names:
+                fast = c
+                break
+
+        print(f"[config] Qwen main={main} fast={fast}", flush=True)
+        return main, fast
+
+    except Exception as e:
+        print(f"[config] Could not query Ollama at {QWEN_BASE_URL}: {e}", flush=True)
+        return QWEN_MODEL, QWEN_FAST_MODEL or QWEN_MODEL
+
+
+QWEN_MODEL, QWEN_FAST_MODEL = resolve_ollama_models()
+
+
 @lru_cache(maxsize=8)
 def get_llm(temperature: float = 0.3, model_name: str | None = None):
-    """Primary Gemini model — exactly one attempt, no SDK retries."""
+    """Gemini primary model — one attempt, no retries."""
     if not GEMINI_API_KEY:
-        raise RuntimeError(
-            "GEMINI_API_KEY is not set. Copy .env.example to .env and add your key."
-        )
+        raise RuntimeError("GEMINI_API_KEY is not set in .env")
 
     from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -84,28 +140,34 @@ def get_llm(temperature: float = 0.3, model_name: str | None = None):
     return ChatGoogleGenerativeAI(**kwargs)
 
 
-@lru_cache(maxsize=8)
-def get_qwen_llm(temperature: float = 0.3):
-    """Qwen 2.5 / 3 fallback via Ollama or an OpenAI-compatible endpoint."""
+@lru_cache(maxsize=48)
+def get_qwen_llm(
+    temperature: float = 0.3,
+    fast: bool = False,
+    num_predict: int | None = None,
+    model_name: str | None = None,
+):
+    """Qwen fallback via Ollama — fast=True uses smaller installed model if present."""
     if QWEN_USE_OLLAMA:
         from langchain_ollama import ChatOllama
 
+        model = model_name or (QWEN_FAST_MODEL if fast else QWEN_MODEL)
         kwargs = dict(
             base_url=QWEN_BASE_URL,
-            model=QWEN_MODEL,
+            model=model,
             temperature=temperature,
-            num_ctx=4096,
+            num_ctx=QWEN_NUM_CTX,
+            num_predict=num_predict or QWEN_NUM_PREDICT,
+            keep_alive=QWEN_KEEP_ALIVE,
         )
-        # Only Qwen 3 supports the "thinking" toggle.
-        if "qwen3" in QWEN_MODEL.lower():
+        if "qwen3" in model.lower():
             kwargs["reasoning"] = False
-
         return ChatOllama(**kwargs)
 
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
-        model=QWEN_MODEL,
+        model=model_name or QWEN_MODEL,
         base_url=QWEN_BASE_URL,
         api_key=QWEN_API_KEY,
         temperature=temperature,
