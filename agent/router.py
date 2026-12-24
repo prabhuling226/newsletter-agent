@@ -1,4 +1,4 @@
-"""Deterministic keyword intent classifier — works for any topic."""
+"""Intent classifier — deterministic keyword-based, no LLM, no internal imports."""
 import re
 
 

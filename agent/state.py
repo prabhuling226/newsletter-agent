@@ -1,6 +1,4 @@
-"""Agent state schema — the contract between all nodes."""
 from typing import TypedDict
-
 
 class AgentState(TypedDict, total=False):
     goal: str

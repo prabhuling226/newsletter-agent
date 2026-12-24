@@ -1,10 +1,9 @@
-"""Answer questions about cached articles (any topic)."""
+"""Answer questions about cached articles."""
 from agent.nodes import _invoke_llm
 from agent.tools import extract_json
 
-_QA_PROMPT = """You are a helpful news assistant. Answer the question using ONLY the articles below.
-If the articles don't contain the answer, say so plainly — do not invent facts.
-Cite the article index for each claim.
+_QA_PROMPT = """Answer the question using ONLY the articles below.
+If the articles don't contain the answer, say so plainly. Cite indices.
 
 QUESTION: {question}
 
@@ -12,7 +11,7 @@ ARTICLES:
 {articles}
 
 Return JSON only:
-{{"answer": "concise answer (2-4 sentences)", "sources": [<indices you used>]}}"""
+{{"answer": "concise answer (2-4 sentences)", "sources": [<indices>]}}"""
 
 
 def _format_articles(articles: list[dict]) -> str:
@@ -26,33 +25,19 @@ def _format_articles(articles: list[dict]) -> str:
 
 def answer_question(question: str, articles: list[dict]) -> dict:
     if not articles:
-        return {
-            "answer": "I don't have any articles loaded yet. Ask for news first.",
-            "sources": [],
-        }
-
-    prompt = _QA_PROMPT.format(
-        question=question[:500],
-        articles=_format_articles(articles),
-    )
+        return {"answer": "No articles loaded yet. Ask for news first.", "sources": []}
+    prompt = _QA_PROMPT.format(question=question[:500], articles=_format_articles(articles))
     text = _invoke_llm(temperature=0.2, prompt=prompt, tag="qa", fast=True, max_tokens=240)
     data = extract_json(text)
     if not isinstance(data, dict):
         return {"answer": text.strip(), "sources": []}
-
     answer = str(data.get("answer") or text).strip()
-    idxs = data.get("sources") or []
     used = []
-    if isinstance(idxs, list):
-        for idx in idxs:
-            try:
-                i = int(idx)
-                if 0 <= i < len(articles):
-                    a = articles[i]
-                    used.append({
-                        "title": a.get("title", ""),
-                        "url": a.get("url", ""),
-                    })
-            except (ValueError, TypeError):
-                pass
+    for idx in data.get("sources") or []:
+        try:
+            i = int(idx)
+            if 0 <= i < len(articles):
+                used.append({"title": articles[i].get("title", ""), "url": articles[i].get("url", "")})
+        except (ValueError, TypeError):
+            pass
     return {"answer": answer, "sources": used}

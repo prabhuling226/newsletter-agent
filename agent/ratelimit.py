@@ -8,9 +8,8 @@ from pathlib import Path
 USAGE_FILE = Path(os.getenv("USAGE_FILE", "data/usage.json"))
 _LOCK = threading.Lock()
 
-# Free-tier safety caps — enforce strictly
-DAILY_MAX_LLM_CALLS = int(os.getenv("DAILY_MAX_LLM_CALLS", "18"))   # Gemini free = 20/day; leave 2 margin
-DAILY_MAX_RUNS = int(os.getenv("DAILY_MAX_RUNS", "4"))              # full newsletter runs/day
+DAILY_MAX_LLM_CALLS = int(os.getenv("DAILY_MAX_LLM_CALLS", "18"))
+DAILY_MAX_RUNS = int(os.getenv("DAILY_MAX_RUNS", "4"))
 SESSION_WINDOW = 3600
 SESSION_MAX_RUNS = int(os.getenv("SESSION_MAX_RUNS_PER_HOUR", "5"))
 
@@ -40,10 +39,7 @@ def can_make_llm_call() -> tuple[bool, str]:
     with _LOCK:
         u = _load()
         if u.get("llm_calls", 0) >= DAILY_MAX_LLM_CALLS:
-            return False, (
-                f"Free-tier safety cap reached ({DAILY_MAX_LLM_CALLS} LLM calls today). "
-                "This cap protects against accidental paid-tier charges. Try again tomorrow."
-            )
+            return False, f"Free-tier safety cap reached ({DAILY_MAX_LLM_CALLS} calls today)."
         return True, ""
 
 
@@ -58,7 +54,7 @@ def can_start_run() -> tuple[bool, str]:
     with _LOCK:
         u = _load()
         if u.get("runs", 0) >= DAILY_MAX_RUNS:
-            return False, f"Daily newsletter cap reached ({DAILY_MAX_RUNS}/day). Try again tomorrow."
+            return False, f"Daily newsletter cap reached ({DAILY_MAX_RUNS}/day)."
         return True, ""
 
 
@@ -81,12 +77,11 @@ def usage_summary() -> dict:
 
 
 def session_check(session_state) -> tuple[bool, str]:
-    """Per-browser-session sliding-window rate limit."""
     now = time.time()
     ts = session_state.get("run_timestamps", [])
     ts = [t for t in ts if now - t < SESSION_WINDOW]
     if len(ts) >= SESSION_MAX_RUNS:
-        return False, f"Rate limit: max {SESSION_MAX_RUNS} runs/hour. Please wait."
+        return False, f"Rate limit: max {SESSION_MAX_RUNS} runs/hour."
     ts.append(now)
     session_state["run_timestamps"] = ts
     return True, ""

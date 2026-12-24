@@ -1,4 +1,4 @@
-"""LangGraph wiring + single-call entry point with global run lock."""
+"""LangGraph wiring + single-call entry point."""
 from uuid import uuid4
 from typing import Callable
 
@@ -82,22 +82,18 @@ def run_newsletter_agent(
     human_in_the_loop: bool = False,
     progress_cb: Callable[[str, dict], None] | None = None,
 ) -> dict:
-    """Single entry point required by the assignment. Serialized by AGENT_RUN_LOCK."""
     if not AGENT_RUN_LOCK.acquire(blocking=False):
-        raise RuntimeError("A newsletter agent run is already in progress. Please wait for it to finish.")
-
+        raise RuntimeError("A newsletter agent run is already in progress.")
     try:
         reset_gemini_circuit()
         graph = build_graph(human_in_the_loop=human_in_the_loop)
         config = {"configurable": {"thread_id": f"newsletter-{uuid4().hex[:8]}"}}
-
         if progress_cb:
             for chunk in graph.stream(_initial_state(goal), config, stream_mode="updates"):
                 node_name = next(iter(chunk.keys()))
                 progress_cb(node_name, chunk[node_name])
         else:
             graph.invoke(_initial_state(goal), config)
-
         snapshot = graph.get_state(config)
         return {
             "state": snapshot.values,
@@ -115,7 +111,6 @@ def resume_newsletter_agent_hitl(
 ) -> dict:
     if not AGENT_RUN_LOCK.acquire(blocking=False):
         raise RuntimeError("Another agent run is in progress.")
-
     try:
         if progress_cb:
             for chunk in graph.stream(None, config, stream_mode="updates"):

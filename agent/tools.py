@@ -20,7 +20,6 @@ def _do_search(query: str, max_results: int) -> list[dict]:
         from duckduckgo_search import DDGS
 
     results: list[dict] = []
-
     try:
         with DDGS() as ddgs:
             for r in ddgs.news(query, max_results=max_results):
@@ -90,7 +89,7 @@ def search_news(query: str, max_results: int | None = None, timeout: int = 20) -
         try:
             results = fut.result(timeout=timeout)
         except FuturesTimeout:
-            print(f"[search_news] timed out after {timeout}s for '{query}'", flush=True)
+            print(f"[search_news] timed out after {timeout}s", flush=True)
         except Exception as e:
             print(f"[search_news] error: {e}", flush=True)
 
@@ -112,38 +111,9 @@ def search_news(query: str, max_results: int | None = None, timeout: int = 20) -
     return results
 
 
-# ---------------------------------------------------------------
-# HTML newsletter builder
-# ---------------------------------------------------------------
 _HTML_TEMPLATE = """<!DOCTYPE html>
-<html>
-<head>
-<meta charset="UTF-8">
-<title>{subject}</title>
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-         max-width: 680px; margin: 0 auto; padding: 28px; color: #1f2937;
-         line-height: 1.65; background: #fafafa; }}
-  h1 {{ color: #111827; border-bottom: 3px solid #4f46e5; padding-bottom: 10px; }}
-  h2 {{ color: #4f46e5; margin-top: 30px; }}
-  h3 {{ color: #374151; }}
-  a {{ color: #4f46e5; text-decoration: none; font-weight: 500; }}
-  a:hover {{ text-decoration: underline; }}
-  ul {{ padding-left: 20px; }}
-  li {{ margin: 6px 0; }}
-  .footer {{ margin-top: 44px; padding-top: 18px; border-top: 1px solid #e5e7eb;
-             color: #6b7280; font-size: 13px; }}
-  blockquote {{ border-left: 3px solid #4f46e5; margin: 14px 0;
-                padding: 6px 14px; color: #6b7280; }}
-</style>
-</head>
-<body>
-{body_html}
-<div class="footer">
-  <p>You're receiving this because you subscribed to our weekly newsletter.</p>
-</div>
-</body>
-</html>"""
+<html><head><meta charset="UTF-8"><title>{subject}</title></head>
+<body>{body_html}</body></html>"""
 
 
 def build_html(subject: str, markdown_body: str) -> str:
@@ -151,21 +121,15 @@ def build_html(subject: str, markdown_body: str) -> str:
     return _HTML_TEMPLATE.format(subject=subject, body_html=body_html)
 
 
-# ---------------------------------------------------------------
-# Robust JSON extraction
-# ---------------------------------------------------------------
 def extract_json(text: str) -> dict | list | None:
     if not text:
         return None
-
     cleaned = re.sub(r"^```(?:json)?\s*", "", text.strip())
     cleaned = re.sub(r"\s*```$", "", cleaned)
-
     try:
         return json.loads(cleaned)
     except json.JSONDecodeError:
         pass
-
     for open_ch, close_ch in (("{", "}"), ("[", "]")):
         start = cleaned.find(open_ch)
         end = cleaned.rfind(close_ch)
@@ -174,13 +138,9 @@ def extract_json(text: str) -> dict | list | None:
                 return json.loads(cleaned[start:end + 1])
             except json.JSONDecodeError:
                 pass
-
     return None
 
 
-# ---------------------------------------------------------------
-# URL helpers
-# ---------------------------------------------------------------
 def url_domain(url: str) -> str:
     try:
         return urlparse(url).netloc.lower().replace("www.", "")

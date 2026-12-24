@@ -5,7 +5,6 @@ from urllib.parse import urlparse
 
 MAX_GOAL_LENGTH = 500
 MAX_QUERY_LENGTH = 200
-
 _ALLOWED_SCHEMES = ("http", "https")
 
 _INJECTION_PATTERNS = [
@@ -22,14 +21,11 @@ _INJECTION_PATTERNS = [
 
 
 def sanitize_goal(text: str, max_length: int = MAX_GOAL_LENGTH) -> tuple[str, bool]:
-    """Trim + strip control chars. Returns (cleaned, injection_attempt_detected)."""
     if not text:
         return "", False
-
     cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(text)).strip()
     if len(cleaned) > max_length:
         cleaned = cleaned[:max_length].rstrip()
-
     low = cleaned.lower()
     for pat in _INJECTION_PATTERNS:
         if re.search(pat, low):
@@ -38,7 +34,6 @@ def sanitize_goal(text: str, max_length: int = MAX_GOAL_LENGTH) -> tuple[str, bo
 
 
 def safe_url(url: str) -> str:
-    """Only allow http(s) URLs with a valid domain. Returns '' if unsafe."""
     if not url or not isinstance(url, str):
         return ""
     url = url.strip()
@@ -58,7 +53,6 @@ def safe_url(url: str) -> str:
 
 
 def safe_output_path(filename: str, outputs_dir: str = "outputs") -> Path:
-    """Resolve a path inside outputs_dir; blocks path traversal."""
     base = Path(outputs_dir).resolve()
     base.mkdir(parents=True, exist_ok=True)
     safe_name = Path(filename).name
@@ -80,7 +74,6 @@ def safe_query(query: str, max_length: int = MAX_QUERY_LENGTH) -> str:
 
 
 def sanitize_error_for_ui(exc: Exception) -> str:
-    """Scrub API-key-like strings and cap length before showing to user."""
     text = str(exc)
     scrubbed = re.sub(
         r"(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9]{8,}|csk-[A-Za-z0-9]{8,})",
