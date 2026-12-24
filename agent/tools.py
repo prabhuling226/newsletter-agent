@@ -1,4 +1,4 @@
-"""Reusable tools — topic-agnostic search with shortening fallback, HTML builder, JSON parser."""
+"""Reusable tools — sanitized search, HTML builder, JSON parser."""
 import json
 import re
 import time
@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import markdown as md
 
 from config import MAX_SEARCH_RESULTS
+from agent.security import safe_url, safe_query
 
 _SEARCH_CACHE: dict[str, list[dict]] = {}
 
@@ -23,9 +24,12 @@ def _do_search(query: str, max_results: int) -> list[dict]:
     try:
         with DDGS() as ddgs:
             for r in ddgs.news(query, max_results=max_results):
+                url = safe_url(r.get("url") or r.get("href") or "")
+                if not url:
+                    continue
                 results.append({
                     "title": r.get("title", "").strip(),
-                    "url": r.get("url") or r.get("href", ""),
+                    "url": url,
                     "snippet": (r.get("body") or "").strip(),
                     "source": r.get("source", ""),
                     "date": r.get("date", ""),
@@ -37,9 +41,12 @@ def _do_search(query: str, max_results: int) -> list[dict]:
         try:
             with DDGS() as ddgs:
                 for r in ddgs.text(query, max_results=max_results):
+                    url = safe_url(r.get("href") or r.get("url") or "")
+                    if not url:
+                        continue
                     results.append({
                         "title": r.get("title", "").strip(),
-                        "url": r.get("href", ""),
+                        "url": url,
                         "snippet": (r.get("body") or "").strip(),
                         "source": "",
                         "date": "",
@@ -51,7 +58,6 @@ def _do_search(query: str, max_results: int) -> list[dict]:
 
 
 def _shorten_query(query: str) -> list[str]:
-    """Generate progressively simpler fallback queries."""
     words = re.findall(r"[A-Za-z0-9]+", query)
     if len(words) <= 2:
         return []
@@ -66,9 +72,8 @@ def _shorten_query(query: str) -> list[str]:
 
 
 def search_news(query: str, max_results: int | None = None, timeout: int = 20) -> list[dict]:
-    """Search with cache, timeout, and automatic query shortening if 0 results."""
     max_results = max_results or MAX_SEARCH_RESULTS
-    query = (query or "").strip()
+    query = safe_query(query)
     if not query:
         return []
 
@@ -107,6 +112,9 @@ def search_news(query: str, max_results: int | None = None, timeout: int = 20) -
     return results
 
 
+# ---------------------------------------------------------------
+# HTML newsletter builder
+# ---------------------------------------------------------------
 _HTML_TEMPLATE = """<!DOCTYPE html>
 <html>
 <head>
@@ -143,6 +151,9 @@ def build_html(subject: str, markdown_body: str) -> str:
     return _HTML_TEMPLATE.format(subject=subject, body_html=body_html)
 
 
+# ---------------------------------------------------------------
+# Robust JSON extraction
+# ---------------------------------------------------------------
 def extract_json(text: str) -> dict | list | None:
     if not text:
         return None
@@ -167,6 +178,9 @@ def extract_json(text: str) -> dict | list | None:
     return None
 
 
+# ---------------------------------------------------------------
+# URL helpers
+# ---------------------------------------------------------------
 def url_domain(url: str) -> str:
     try:
         return urlparse(url).netloc.lower().replace("www.", "")

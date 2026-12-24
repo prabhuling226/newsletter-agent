@@ -1,0 +1,22 @@
+GEMINI_API_KEY = "your_gemini_key_here"
+MODEL_NAME = "gemini-3.8-flash"
+
+QWEN_BASE_URL = "https://api.groq.com/openai/v1"
+QWEN_API_KEY = "gsk_your_groq_key_here"
+QWEN_MODEL = "openai/gpt-oss-120b"
+QWEN_FAST_MODEL = "openai/gpt-oss-20b"
+
+FREE_TIER_ONLY = "true"
+DAILY_MAX_LLM_CALLS = "18"
+DAILY_MAX_RUNS = "4"
+SESSION_MAX_RUNS_PER_HOUR = "5"
+
+CACHE_TTL_SECONDS = "3600"
+MAX_CACHE_ENTRIES = "100"
+
+MAX_SEARCH_RESULTS = "5"
+MAX_ARTICLES_IN_NEWSLETTER = "5"
+MIN_QUALITY_SCORE = "6"
+MAX_REVISIONS = "1"
+OUTPUTS_DIR = "outputs"
+LLM_MIN_INTERVAL_SECONDS = "0.3"
