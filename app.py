@@ -1,4 +1,4 @@
-"""Streamlit chat UI — Gemini primary + Groq fallback, free-tier enforced, secure."""
+"""Streamlit chat UI — clean, no technical noise, Groq fallback safe."""
 # --- Windows Smart App Control uuid_utils workaround ---
 import sys
 import types
@@ -18,7 +18,6 @@ if "uuid_utils" not in sys.modules:
 # --- End workaround ---
 
 import json
-import os
 import re
 
 import streamlit as st
@@ -31,7 +30,6 @@ from agent.graph import (
 from agent.memory import (
     load_preferences,
     save_preferences,
-    recent_history,
     prefs_to_goal_suffix,
     update_preferences,
 )
@@ -42,12 +40,6 @@ from agent.story import tell_story
 from agent.tools import search_news, extract_json, url_domain
 from agent.nodes import _invoke_llm
 from agent.security import sanitize_goal, sanitize_error_for_ui
-from agent.ratelimit import (
-    can_start_run,
-    record_run,
-    session_check,
-    usage_summary,
-)
 from agent import cache as response_cache
 
 st.set_page_config(
@@ -74,7 +66,7 @@ if "pending_prompt" not in st.session_state:
 
 
 # ---------------------------------------------------------------
-# Sidebar
+# Sidebar — clean
 # ---------------------------------------------------------------
 with st.sidebar:
     st.header("⚙️ Settings")
@@ -83,6 +75,7 @@ with st.sidebar:
         ["🤖 Fully Autonomous", "👤 Human-in-the-Loop"],
         key="mode_radio",
         disabled=st.session_state.running,
+        help="HITL pauses before sending so you can review the draft.",
     )
     st.session_state.hitl_mode = mode.startswith("👤")
 
@@ -109,8 +102,7 @@ with st.sidebar:
         )
         max_articles = st.slider(
             "Max articles per newsletter",
-            min_value=3,
-            max_value=10,
+            min_value=3, max_value=10,
             value=int(prefs.get("max_articles", 5)),
             disabled=st.session_state.running,
         )
@@ -129,58 +121,15 @@ with st.sidebar:
             st.success("Preferences saved.")
 
     st.divider()
-    st.subheader("📊 Free-tier usage (today)")
-    u = usage_summary()
-    st.caption(f"LLM calls: **{u['llm_calls_used']} / {u['llm_calls_limit']}**")
-    st.progress(min(1.0, u["llm_calls_used"] / max(1, u["llm_calls_limit"])))
-    st.caption(f"Newsletter runs: **{u['runs_used']} / {u['runs_limit']}**")
-    st.progress(min(1.0, u["runs_used"] / max(1, u["runs_limit"])))
-    cs = response_cache.stats()
-    st.caption(f"💾 Cache: {cs['memory_active']} active · TTL {cs['ttl_seconds']}s")
     if st.button(
-        "🧹 Clear cache", use_container_width=True, disabled=st.session_state.running
-    ):
-        response_cache.clear()
-        st.rerun()
-
-    st.divider()
-    st.subheader("📚 Recent newsletters")
-    history = recent_history(5)
-    if not history:
-        st.caption("No newsletters yet.")
-    else:
-        for h in history:
-            label = (h.get("subject") or "Newsletter")[:42]
-            with st.expander(label):
-                st.caption(h.get("timestamp", ""))
-                st.write(f"**Score:** {h.get('score', '?')}/10")
-                st.write(f"**Articles:** {len(h.get('articles', []))}")
-                if h.get("html_path"):
-                    st.caption(f"`{h['html_path']}`")
-
-    st.divider()
-    if st.button(
-        "🔄 Reset chat", use_container_width=True, disabled=st.session_state.running
+        "🔄 New Chat", use_container_width=True, disabled=st.session_state.running
     ):
         st.session_state.messages = []
         st.session_state.context_articles = []
         st.rerun()
 
 st.title("📰 AI Newsletter Agent")
-st.caption(
-    "Autonomous newsletter agent + chat: top news on any topic, Q&A, "
-    "fact-check, story mode, and persistent preferences."
-)
-
-NODE_LABELS = {
-    "planner": "🧭 Planning",
-    "researcher": "🔍 Researching",
-    "summarizer": "📝 Summarizing",
-    "writer": "✍️ Writing",
-    "critic": "🔎 Critiquing",
-    "html": "🎨 Rendering HTML",
-    "sender": "📤 Sending",
-}
+st.caption("Ask for the weekly newsletter, today's news, or chat about any topic.")
 
 
 # ---------------------------------------------------------------
@@ -188,16 +137,12 @@ NODE_LABELS = {
 # ---------------------------------------------------------------
 def _queue_prompt(prompt: str):
     if st.session_state.running:
-        st.warning("Please wait — the agent is still working.")
+        st.warning("Please wait — still working.")
         return
     cleaned, injection = sanitize_goal(prompt)
     if injection:
-        st.warning(
-            "⚠️ That message looks like a prompt-injection attempt. "
-            "It will be treated as plain data."
-        )
+        st.warning("That message looks like a prompt-injection attempt.")
     if not cleaned:
-        st.warning("Message is empty.")
         return
     st.session_state.pending_prompt = cleaned
 
@@ -281,10 +226,7 @@ def _process_prompt(prompt: str, status=None) -> dict:
     has_context = bool(st.session_state.context_articles)
     routing = classify_intent(prompt, has_context=has_context)
     intent = routing["intent"]
-    print(
-        f"[chat] intent={intent} has_ctx={has_context} prompt={prompt[:60]!r}",
-        flush=True,
-    )
+    print(f"[chat] intent={intent} prompt={prompt[:60]!r}", flush=True)
 
     if intent == "newsletter":
         return _do_newsletter(prompt, status)
@@ -305,49 +247,24 @@ def _do_newsletter(prompt: str, status=None) -> dict:
     prefs = st.session_state.preferences
     goal = _build_effective_goal(prompt, prefs)
 
-    ok, msg = session_check(st.session_state)
-    if not ok:
-        return {"role": "assistant", "content": f"⚠️ {msg}", "extra": {"type": "text"}}
-
-    ok, msg = can_start_run()
-    if not ok:
-        return {"role": "assistant", "content": f"⚠️ {msg}", "extra": {"type": "text"}}
-
     cache_key = response_cache.make_key(
         "newsletter", goal, tuple(prefs.get("topics", [])), prefs.get("tone", "")
     )
     cached = response_cache.get(cache_key)
     if cached:
-        print("[cache] hit — 0 LLM calls", flush=True)
-        if status is not None:
-            status.write("⚡ Served from cache — 0 LLM calls used")
         return {
             "role": "assistant",
-            "content": f"📦 **Cached** newsletter: **{cached.get('subject', 'Newsletter')}**",
-            "extra": {"type": "newsletter", "state": cached, "from_cache": True},
+            "content": "",
+            "extra": {"type": "newsletter", "state": cached},
         }
 
     hitl = st.session_state.hitl_mode
-
-    def progress_cb(node: str, update: dict):
-        label = NODE_LABELS.get(node, node)
-        detail = ""
-        if node == "researcher":
-            detail = f" ({len(update.get('articles', []))} articles)"
-        elif node == "critic":
-            detail = f" (score {update.get('score', '?')}/10)"
-        if status is not None:
-            status.write(f"✅ {label}{detail}")
-
     try:
-        result = run_newsletter_agent(
-            goal, human_in_the_loop=hitl, progress_cb=progress_cb
-        )
-        record_run()
+        result = run_newsletter_agent(goal, human_in_the_loop=hitl)
         if hitl:
             return {
                 "role": "assistant",
-                "content": "I paused before sending. Review the draft below.",
+                "content": "",
                 "extra": {
                     "type": "hitl_draft",
                     "state": result["state"],
@@ -363,7 +280,7 @@ def _do_newsletter(prompt: str, status=None) -> dict:
         )
         return {
             "role": "assistant",
-            "content": f"Newsletter ready: **{state.get('subject', 'Newsletter')}**",
+            "content": "",
             "extra": {"type": "newsletter", "state": state},
         }
     except Exception as e:
@@ -378,7 +295,6 @@ def _do_search_today(prompt: str) -> dict:
     try:
         prefs = st.session_state.preferences
         query, label = _extract_topic_query(prompt, prefs)
-        print(f"[search_today] query={query!r}", flush=True)
         articles = search_news(query, max_results=5)
         if not articles:
             return {
@@ -389,8 +305,8 @@ def _do_search_today(prompt: str) -> dict:
         st.session_state.context_articles = articles
         return {
             "role": "assistant",
-            "content": f"**🔥 {label}** ({len(articles)} articles)",
-            "extra": {"type": "search", "articles": articles, "label": label},
+            "content": f"**🔥 {label}**",
+            "extra": {"type": "search", "articles": articles},
         }
     except Exception as e:
         return {
@@ -486,11 +402,7 @@ def _do_preferences(prompt: str) -> dict:
             "Include only mentioned keys.\n\nMessage: {msg}"
         )
         text = _invoke_llm(
-            0.0,
-            prompt_tpl.format(msg=prompt),
-            "prefs-parse",
-            fast=True,
-            max_tokens=120,
+            0.0, prompt_tpl.format(msg=prompt), "prefs-parse", fast=True, max_tokens=120
         )
         data = extract_json(text)
         if isinstance(data, dict):
@@ -520,8 +432,7 @@ def _do_preferences(prompt: str) -> dict:
         return {
             "role": "assistant",
             "content": (
-                "I couldn't parse those preferences. Try: "
-                '*"I prefer politics and weather news, avoid crypto, tone casual"*.'
+                'Try: "I prefer politics and weather news, avoid crypto, tone casual".'
             ),
             "extra": {"type": "text"},
         }
@@ -530,9 +441,7 @@ def _do_preferences(prompt: str) -> dict:
     st.session_state.preferences = updated
     return {
         "role": "assistant",
-        "content": "✅ Preferences updated:\n```json\n"
-        + json.dumps(updated, indent=2)
-        + "\n```",
+        "content": "✅ Preferences updated.",
         "extra": {"type": "text"},
     }
 
@@ -544,21 +453,13 @@ def _do_chat(prompt: str) -> dict:
     except Exception as e:
         return {
             "role": "assistant",
-            "content": (
-                "I couldn't reach an LLM provider.\n\n"
-                f"Error: `{sanitize_error_for_ui(e)}`\n\n"
-                "If Gemini hit its 20/day free-tier limit, the Groq fallback "
-                "should take over automatically. If not, check:\n"
-                "- `.env` / Streamlit Secrets have `QWEN_BASE_URL`, `QWEN_API_KEY`, `QWEN_MODEL`\n"
-                "- Groq key is valid (`gsk_...`)\n"
-                "- Streamlit logs show `fallback=on`"
-            ),
+            "content": f"⚠️ {sanitize_error_for_ui(e)}",
             "extra": {"type": "text"},
         }
 
 
 # ---------------------------------------------------------------
-# Rendering
+# Rendering — clean, no metrics/no paths/no HTML toggle
 # ---------------------------------------------------------------
 def _render_content(i: int, msg: dict, extra: dict):
     t = extra.get("type", "text")
@@ -577,54 +478,26 @@ def _render_content(i: int, msg: dict, extra: dict):
         if sources:
             with st.expander("Sources"):
                 for s in sources:
-                    st.markdown(f"- [{s.get('title','')}]({s.get('url','')})")
+                    st.markdown(f"- [{s.get('title', '')}]({s.get('url', '')})")
 
     elif t == "newsletter":
         state = extra["state"]
-        st.markdown(msg.get("content", ""))
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Score", f"{state.get('score', 0)}/10")
-        c2.metric("Articles", len(state.get("summaries", [])))
-        c3.metric("Drafts", state.get("revision_count", 0))
-
-        html = state.get("draft_html", "")
-        if html:
-            with st.expander("🌐 HTML preview", expanded=True):
-                st.html(html)
-        md = state.get("draft_markdown", "")
-        if md:
-            with st.expander("📄 Markdown", expanded=False):
-                st.markdown(md)
-
-        if html:
-            fname = os.path.basename(state.get("final_output", "newsletter.html"))
-            st.download_button(
-                "⬇️ Download HTML",
-                data=html,
-                file_name=fname,
-                mime="text/html",
-                key=f"download_{i}",
-            )
-        if state.get("final_output"):
-            st.caption(f"Saved: `{state['final_output']}`")
-
-        u = usage_summary()
-        st.caption(
-            f"📊 {u['llm_calls_used']}/{u['llm_calls_limit']} LLM calls today · "
-            f"{u['runs_used']}/{u['runs_limit']} runs · 🔒 free-tier enforced"
-        )
+        subject = state.get("subject", "Newsletter")
+        body = state.get("draft_markdown", "")
+        st.markdown(f"### 📧 {subject}")
+        st.markdown(body)
 
     elif t == "hitl_draft":
         state = extra["state"]
-        with st.container(border=True):
-            st.markdown("**⏸️ Paused before sending — review the draft:**")
-            st.markdown(f"### 📧 {state.get('subject', 'Draft')}")
-            st.markdown(state.get("draft_markdown", ""))
-            st.caption(f"Score: {state.get('score', 0)}/10")
+        subject = state.get("subject", "Draft")
+        body = state.get("draft_markdown", "")
+        st.markdown(f"### 📧 {subject}")
+        st.markdown(body)
+        st.divider()
         approve_col, reject_col = st.columns(2)
         with approve_col:
             if st.button(
-                "✅ Approve & Send",
+                "✅ Send",
                 key=f"approve_{i}",
                 type="primary",
                 use_container_width=True,
@@ -633,7 +506,7 @@ def _render_content(i: int, msg: dict, extra: dict):
                 _hitl_approve(i)
         with reject_col:
             if st.button(
-                "❌ Reject",
+                "❌ Cancel",
                 key=f"reject_{i}",
                 use_container_width=True,
                 disabled=st.session_state.running,
@@ -658,10 +531,9 @@ def _render_content(i: int, msg: dict, extra: dict):
             if evidence:
                 st.markdown("**Evidence:**")
                 for e in evidence:
-                    st.markdown(f"- [{e.get('title','')}]({e.get('url','')})")
+                    st.markdown(f"- [{e.get('title', '')}]({e.get('url', '')})")
             st.caption(
-                "⚠️ Automated cross-reference using 3–5 search sources. "
-                "Always verify with primary sources."
+                "⚠️ Automated cross-reference — always verify with primary sources."
             )
 
     elif t == "story":
@@ -670,7 +542,7 @@ def _render_content(i: int, msg: dict, extra: dict):
                 st.markdown(f"#### {extra['title']}")
             st.markdown(msg.get("content", ""))
             if extra.get("facts"):
-                with st.expander("✅ Facts used (from source only)"):
+                with st.expander("✅ Facts used"):
                     for f in extra["facts"]:
                         st.markdown(f"- {f}")
             if extra.get("source_url"):
@@ -689,14 +561,14 @@ def _hitl_approve(i: int):
         final_state = resume_newsletter_agent_hitl(extra["graph"], extra["config"])
         st.session_state.messages[i] = {
             "role": "assistant",
-            "content": f"✅ Sent: **{final_state.get('subject', 'Newsletter')}**",
+            "content": "",
             "extra": {"type": "newsletter", "state": final_state},
         }
         st.session_state.context_articles = final_state.get(
             "summaries", []
         ) or final_state.get("articles", [])
     except Exception as e:
-        st.error(f"Resume failed: {sanitize_error_for_ui(e)}")
+        st.error(f"Send failed: {sanitize_error_for_ui(e)}")
     finally:
         st.session_state.running = False
     st.rerun()
@@ -705,14 +577,14 @@ def _hitl_approve(i: int):
 def _hitl_reject(i: int):
     st.session_state.messages[i] = {
         "role": "assistant",
-        "content": "❌ Cancelled. Let me know if you want to try again.",
+        "content": "❌ Cancelled.",
         "extra": {"type": "text"},
     }
     st.rerun()
 
 
 # ---------------------------------------------------------------
-# Process pending prompt ONCE (never inside message loop)
+# Process pending prompt ONCE
 # ---------------------------------------------------------------
 if st.session_state.pending_prompt and not st.session_state.running:
     prompt = st.session_state.pending_prompt
@@ -724,18 +596,16 @@ if st.session_state.pending_prompt and not st.session_state.running:
     )
 
     with st.chat_message("assistant"):
-        with st.status(
-            "Working... (free-tier enforced)", expanded=True
-        ) as status:
+        with st.status("Working...", expanded=False) as status:
             try:
                 reply = _process_prompt(prompt, status)
             except Exception as e:
                 reply = {
                     "role": "assistant",
-                    "content": f"Unexpected error: {sanitize_error_for_ui(e)}",
+                    "content": f"⚠️ {sanitize_error_for_ui(e)}",
                     "extra": {"type": "text"},
                 }
-            status.update(label="Done", state="complete")
+            status.update(label="Done", state="complete", expanded=False)
 
     st.session_state.messages.append(reply)
     st.session_state.running = False
@@ -773,7 +643,7 @@ for _i, _msg in enumerate(st.session_state.messages):
         _render_content(_i, _msg, _msg.get("extra") or {})
 
 if st.session_state.running:
-    st.info("⏳ Agent is running — please wait for completion.")
+    st.info("⏳ Working...")
 
 if _prompt := st.chat_input(
     "Ask about news on any topic...", disabled=st.session_state.running

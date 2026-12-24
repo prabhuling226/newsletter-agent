@@ -1,4 +1,4 @@
-"""Central config — Gemini primary, free-tier enforced, Groq fallback."""
+"""Central config — Gemini primary, free-tier enforced, Groq fallback (gpt-oss safe)."""
 # --- Windows Smart App Control uuid_utils workaround ---
 import sys
 import types
@@ -55,8 +55,7 @@ warnings.filterwarnings("ignore", message=".*duckduckgo_search.*")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 MODEL_NAME = os.getenv("MODEL_NAME", "gemini-3.8-flash").strip()
 
-# --- Optional fallback: OpenAI-compatible (Groq) ---
-# Defaults reflect Groq's current models (Dec 2026): llama-3.1/3.3 are retired.
+# --- Fallback: Groq ---
 QWEN_BASE_URL = os.getenv("QWEN_BASE_URL", "").strip()
 QWEN_API_KEY = os.getenv("QWEN_API_KEY", "").strip()
 QWEN_MODEL = os.getenv("QWEN_MODEL", "openai/gpt-oss-120b").strip()
@@ -143,7 +142,11 @@ def get_fallback_llm(
     fast: bool = False,
     num_predict: int | None = None,
 ):
-    """Groq (or any OpenAI-compatible) fallback."""
+    """
+    Groq fallback. Reasoning models (gpt-oss, o1, o3, o4) spend tokens on hidden
+    reasoning before producing visible output — we raise the token floor so short
+    JSON prompts still return a usable answer.
+    """
     if not FALLBACK_ENABLED:
         raise RuntimeError(
             "Fallback not configured. Set QWEN_BASE_URL / QWEN_API_KEY / QWEN_MODEL."
@@ -152,13 +155,30 @@ def get_fallback_llm(
     from langchain_openai import ChatOpenAI
 
     model = QWEN_FAST_MODEL if (fast and QWEN_FAST_MODEL) else QWEN_MODEL
+    is_reasoning = any(
+        k in model.lower() for k in ("gpt-oss", "o1", "o3", "o4", "reason")
+    )
+
+    token_cap = num_predict or 400
+    if is_reasoning:
+        # Reasoning can consume 500–1200 tokens on a medium prompt.
+        # Give plenty of headroom so visible output isn't starved.
+        token_cap = max(token_cap, 2000)
+
     kwargs = dict(
         model=model,
         base_url=QWEN_BASE_URL,
         api_key=QWEN_API_KEY,
         temperature=temperature,
         max_retries=0,
+        max_tokens=token_cap,
     )
-    if num_predict:
-        kwargs["max_tokens"] = num_predict
+
+    # Ask gpt-oss models to think briefly — supported as top-level param
+    if is_reasoning:
+        try:
+            return ChatOpenAI(**kwargs, reasoning_effort="low")
+        except TypeError:
+            pass  # older langchain-openai — rely on token floor above
+
     return ChatOpenAI(**kwargs)
